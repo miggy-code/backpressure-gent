@@ -1,4 +1,4 @@
-"""Command line: `backpressure tamper --base REF` and `backpressure review --repo OWNER/REPO --pr N`."""
+"""Command line: `backpressure tamper --base REF`, `backpressure review --repo OWNER/REPO --pr N`, `backpressure loop --task ...`."""
 
 from __future__ import annotations
 
@@ -31,6 +31,22 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--max-usd", default="1.00", help="Dollar cap the model proxy enforces (default 1.00).")
     review.add_argument("--head-sha", help="Refuse to review unless the PR head is still this commit.")
     review.add_argument("--holdouts", type=Path, help="Folder of private holdout tests, laid out as OWNER/REPO/test_*.py.")
+    loop = sub.add_parser("loop", help="Run a coding agent on a task with the gate and reviewer pushing back, then open a PR.")
+    loop.add_argument("--task", required=True, help="The task, or @FILE to read it from a file.")
+    loop.add_argument("--agent", required=True, choices=["codex", "claude"])
+    loop.add_argument("-C", dest="source", type=Path, default=Path("."), help="Source repo (default: current directory).")
+    loop.add_argument("--base", default="origin/main", help="Base ref to branch from and open the PR against (default origin/main).")
+    loop.add_argument("--repo", help="OWNER/REPO (default: from the source repo's origin URL).")
+    loop.add_argument("--rounds", type=int, default=3, help="Agent runs before handing to a human (default 3: one try, two retries).")
+    loop.add_argument("--max-usd", default="0.25", help="Dollar cap for each review (default 0.25).")
+    loop.add_argument("--budget", default="1.00", help="Dollar cap for all reviews in this loop (default 1.00).")
+    loop.add_argument("--model", default="deepseek-flash", choices=["deepseek-v4-pro", "deepseek-flash"])
+    loop.add_argument("--agent-timeout", type=int, default=1800, help="Seconds per agent run (default 1800).")
+    holdout_src = loop.add_mutually_exclusive_group()
+    holdout_src.add_argument("--holdouts-repo", help="OWNER/REPO of private holdouts, cloned for each review and deleted after.")
+    holdout_src.add_argument("--holdouts", type=Path, help="Local holdouts folder (OWNER/REPO/test_*.py). The agent can read it.")
+    loop.add_argument("--no-pr", action="store_true", help="Leave the branch in the source repo; don't push or open a PR.")
+    loop.add_argument("--out", type=Path, help="Output folder (default .backpressure/loop-<slug>-<time>/).")
     gh_start = sub.add_parser("github-start", help="Workflow: check the requester, post the status comment.")
     gh_finish = sub.add_parser("github-finish", help="Workflow: post the review and its label, remove the trigger label.")
     for p in (gh_start, gh_finish):
@@ -47,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "review":
         return _review(args)
+    if args.command == "loop":
+        return _loop(args)
     if args.command in ("github-start", "github-finish"):
         return _github(args)
 
@@ -99,6 +117,35 @@ def _review(args: argparse.Namespace) -> int:
     if outcome.verdict is None:
         return 2
     return 0 if outcome.verdict is Verdict.APPROVE else 1
+
+
+def _loop(args: argparse.Namespace) -> int:
+    from backpressure.factory.agents import CliAgent
+    from backpressure.factory.run import Settings, github_publisher, local_reviewer, run_loop
+
+    task = Path(args.task[1:]).read_text() if args.task.startswith("@") else args.task
+    if not task.strip():
+        print("backpressure: the task is empty", file=sys.stderr)
+        return 2
+    if args.holdouts:
+        print(
+            f"backpressure: warning: the agent runs on this machine and can read {args.holdouts}; prefer --holdouts-repo", file=sys.stderr
+        )
+    settings = Settings(
+        task=task, source=args.source, base_ref=args.base, repo=args.repo, rounds=args.rounds, max_usd=args.max_usd,
+        budget=args.budget, agent_timeout=args.agent_timeout, open_pr=not args.no_pr, out=args.out,
+    )  # fmt: skip
+    reviewer = local_reviewer(args.model, args.max_usd, args.holdouts_repo, args.holdouts)
+    try:
+        result = run_loop(settings, CliAgent(args.agent), reviewer, github_publisher)
+    except (RuntimeError, OSError) as exc:
+        print(f"backpressure: {exc}", file=sys.stderr)
+        return 2
+    print((result.out / "summary.md").read_text())
+    print(f"Branch {result.branch} is in {settings.source.resolve()}. Loop files: {result.out}", file=sys.stderr)
+    if result.pr_url:
+        print(f"PR: {result.pr_url}", file=sys.stderr)
+    return result.exit_code
 
 
 def _github(args: argparse.Namespace) -> int:
