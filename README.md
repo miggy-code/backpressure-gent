@@ -131,6 +131,32 @@ Holdouts are tests the coding agent never sees: they live in a separate private 
 
 When a finding is an honest refactor (for example a test folded into `@pytest.mark.parametrize`), a maintainer adds the `backpressure-override` label. The gate re-runs, lists every finding marked as overridden, and passes. Anyone who can add labels can override, so protect the label like a merge decision. The reviewer ignores the label: it still adjudicates each finding.
 
+## Feedback loop (local)
+
+The gate and the reviewer only become back pressure when the coding agent hears them. `backpressure loop` runs a coding agent on a task, checks its work, hands the findings back, and lets it retry before a human sees anything.
+
+```sh
+uv run backpressure loop --agent codex --task @task.md                    # from inside the target repo
+uv run backpressure loop --agent claude -C ../Panoptes --task "Fix the off-by-one in pagination" \
+  --holdouts-repo miggy-code/backpressure-holdouts --budget 0.50
+```
+
+Each round:
+
+1. The agent (`codex exec` or `claude -p`) works in a separate clone of the repo, branched from `--base` (default `origin/main`). The loop commits what it leaves.
+2. The tamper gate runs. New blocking findings go straight back to the agent, with fix instructions and no review cost.
+3. Otherwise the reviewer runs on the local change: sandbox, holdouts, evidence ledger, and a verdict computed in code. The agent's final message is the change description it checks. If the agent keeps the same gate findings two rounds running, the reviewer rules on them, since it may be an honest refactor. Gate findings that fired in an earlier round and have since gone are listed for the reviewer too, because the gate only compares test names and assertion counts: a new, weaker test under the old name would pass it.
+4. Approve stops the loop. Request changes sends the failed scorecard items and the accepted findings, with their cited commands and output, back to the agent for the next round.
+
+It stops after `--rounds` agent runs (default 3: one try and two retries), when the agent changes nothing, or before a review that could take spend past `--budget`. The branch `backpressure/<slug>-<time>` lands in your repo, and the loop pushes it and opens a PR: a ready PR if the loop converged, a draft marked as needing a human if not. `--no-pr` keeps it local. Each round's prompt, agent log, gate report, feedback and review are in `.backpressure/loop-*/`. Exit codes: 0 converged, 1 needs a human, 2 error.
+
+What the agent never gets:
+- **Holdout names.** Holdouts reach it as counts ("1 passed at the merge base and fails now"), and loop runs never write `holdouts.json`. `--holdouts-repo` clones the holdouts for one review and deletes them before the next agent run, so they are never on disk while an agent works. `--holdouts DIR` warns you that the agent can read that folder.
+- **The reviewer's key or a GitHub token.** `DEEPSEEK_API_KEY`, `GH_TOKEN` and `GITHUB_TOKEN` are stripped from the agent's environment. The loop does every push and PR itself.
+- **Your checkout.** The agent works in a throwaway clone. The loop's git commands there ignore hooks and `core.fsmonitor` the agent might plant, and your repo only gains one branch.
+
+The agent still runs on your machine with your user's access, as it would without the loop. Codex runs in its `workspace-write` sandbox, Claude Code in `auto` permission mode.
+
 ## Limits
 
 - Python and pytest/unittest conventions only (`test_*.py`, `*_test.py`, functions and methods named `test*`).
@@ -147,6 +173,7 @@ When a finding is an honest refactor (for example a test folded into `@pytest.ma
 4. Holdout scenarios and the gate override label; fork PR reviews (this release).
 5. Published numbers: catch rate, false positives and cost on seeded and canary agent PRs.
 6. Reviewer depth: GitHub App identity, parallel investigators, differential and edge-case probes, slop delta.
+7. Feedback loop: the agent gets the gate's and reviewer's findings and retries before a human sees the PR.
 
 The reviewer design follows the Arize openinference factory's review lane.
 

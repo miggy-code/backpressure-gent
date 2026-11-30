@@ -33,6 +33,11 @@ class PullRequest:
     def repo_url(self) -> str:
         return f"https://github.com/{self.repo}"
 
+    @property
+    def is_local(self) -> bool:
+        """A change the feedback loop built that is not a pull request yet."""
+        return self.number == 0
+
 
 def load(repo: str, number: int) -> PullRequest:
     fields = "number,title,body,url,state,baseRefOid,headRefOid,files"
@@ -50,6 +55,19 @@ def load(repo: str, number: int) -> PullRequest:
         files=[f["path"] for f in data.get("files") or []],
         diff=diff,
     )
+
+
+def local(repo: str, src: Path, base_sha: str, head_sha: str, title: str, body: str) -> PullRequest:
+    """A change between two commits of a local repo, shaped like a pull request so the reviewer can take it."""
+    files = _run(["git", "-C", str(src), "diff", "--name-only", "-M", base_sha, head_sha], "git diff").splitlines()
+    diff = _run(["git", "-C", str(src), "diff", "-M", base_sha, head_sha], "git diff")
+    return PullRequest(repo, 0, title, body, "", "OPEN", base_sha, head_sha, files, diff)
+
+
+def checkout_local(src: Path, dest: Path, head_sha: str) -> None:
+    """Clone a local repo into `dest` (no hardlinks back to it) and detach at `head_sha`."""
+    _run(["git", "clone", "--quiet", "--no-hardlinks", str(src), str(dest)], "git clone")
+    detach(dest, head_sha)
 
 
 def checkout(pr: PullRequest, dest: Path) -> None:
