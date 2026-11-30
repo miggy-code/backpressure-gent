@@ -128,6 +128,7 @@ def test_gate_bounces_a_deleted_test_then_the_review_approves(source: Path, tmp_
     assert "min(x, 100)" in git(source, "show", f"{result.branch}:app.py")
     assert (git(source, "rev-parse", "HEAD"), git(source, "status", "--porcelain")) == (head_before, status_before)
     assert git(source, "branch", "--show-current") == "main"
+    assert git(source, "log", "-1", "--format=%an <%ae> %cn <%ce>", result.branch) == "t <t@example.com> t <t@example.com>"
     assert published == [(result.branch, False)] and result.pr_url == "url"
     summary = json.loads((result.out / "summary.json").read_text())
     assert summary["status"] == "converged" and len(summary["rounds"]) == 2
@@ -248,6 +249,16 @@ def test_a_clone_whose_git_dir_the_agent_replaced_stops_the_loop(source: Path, t
     with pytest.raises(LoopError, match="git directory"):
         run_loop(settings(source, tmp_path, open_pr=False), ScriptedAgent(point_elsewhere), ScriptedReviewer())
     assert git(source, "rev-parse", "HEAD") == head_before
+
+
+def test_a_source_without_a_git_identity_stops_before_the_agent_runs(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    git(source, "config", "--unset", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    agent = ScriptedAgent(fix)
+    with pytest.raises(LoopError, match=r"set git user\.name"):
+        run_loop(settings(source, tmp_path, open_pr=False), agent, ScriptedReviewer())
+    assert agent.prompts == []
 
 
 @pytest.mark.parametrize(

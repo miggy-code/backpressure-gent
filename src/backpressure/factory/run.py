@@ -132,6 +132,8 @@ def run_loop(settings: Settings, agent: Agent, reviewer: Reviewer, publish: Publ
         _git(tmp, "clone", "--quiet", "--no-hardlinks", str(source), str(work))
         _git(work, "fetch", "--quiet", str(source), base_sha)
         _git(work, "checkout", "--quiet", "-b", branch, base_sha)
+        for key in ("user.name", "user.email"):  # commit as the source repo's user, never a hostname guess
+            _git(work, "config", key, _identity(source, key))
         trusted_config = (work / ".git" / "config").read_text()
         _reclaim(work, trusted_config)
 
@@ -296,6 +298,13 @@ def _reclaim(work: Path, trusted_config: str) -> None:
         (gitdir / planted).unlink(missing_ok=True)
     (gitdir / "info").mkdir(exist_ok=True)
     (gitdir / "info" / "exclude").write_text(EXCLUDE)
+
+
+def _identity(source: Path, key: str) -> str:
+    try:
+        return _git(source, "config", "--get", key)
+    except LoopError:
+        raise LoopError(f"set git {key} for {source} first; the loop commits each round as that user") from None
 
 
 def _commit(work: Path, n: int) -> str:
